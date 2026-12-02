@@ -135,8 +135,8 @@ final class PluginManager: ObservableObject {
         self.activePluginId = defaults.string(forKey: Keys.activePlugin) ?? ""
         self.relayBase123av = defaults.string(forKey: Keys.relayBase123av) ?? ""
         self.relayBaseJavSnap = defaults.string(forKey: Keys.relayBaseJavSnap) ?? ""
-        registerRelayHost(for: self.relayBase123av)
-        registerRelayHost(for: self.relayBaseJavSnap)
+        Self.registerRelayHost(for: self.relayBase123av)
+        Self.registerRelayHost(for: self.relayBaseJavSnap)
         // The 18+ gate is session-only by the owner's rule: adult sources
         // appear only while he has the switch on, so every launch starts
         // with the gate OFF regardless of the previous session.
@@ -353,7 +353,7 @@ final class PluginManager: ObservableObject {
     /// the process, which is correct: a base captured
     /// earlier in the session may still be in flight after
     /// a later clear.
-    private func registerRelayHost(for base: String) {
+    private static func registerRelayHost(for base: String) {
         guard !base.isEmpty,
               let host = URLComponents(string: base)?.host, !host.isEmpty
         else { return }
@@ -367,7 +367,7 @@ final class PluginManager: ObservableObject {
         guard base != relayBase123av else { return }
         relayBase123av = base
         UserDefaults.standard.set(base, forKey: Keys.relayBase123av)
-        registerRelayHost(for: base)
+        Self.registerRelayHost(for: base)
         invalidateEngine(for: "123av")
         DiagLog.log("plugin", "id=123av relay=\(base.isEmpty ? "off" : "set")")
     }
@@ -378,7 +378,7 @@ final class PluginManager: ObservableObject {
         guard base != relayBaseJavSnap else { return }
         relayBaseJavSnap = base
         UserDefaults.standard.set(base, forKey: Keys.relayBaseJavSnap)
-        registerRelayHost(for: base)
+        Self.registerRelayHost(for: base)
         invalidateEngine(for: "javsnap")
         DiagLog.log("plugin", "id=javsnap relay=\(base.isEmpty ? "off" : "set")")
     }
