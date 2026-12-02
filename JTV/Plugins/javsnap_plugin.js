@@ -1,5 +1,5 @@
 // =============================================================================
-// JavSnap — plugin 1.0.0 (mod17)
+// JavSnap — plugin 1.0.1 (mod17)
 // Source: https://javsnap.com (SSR catalogue; detail pages at
 // /<code> with a /<code>-mosaic twin form for part of the back
 // catalogue; exact-code search at /search/<keyword>; actress
@@ -45,7 +45,7 @@ function getManifest() {
     return JSON.stringify({
         "id": "javsnap",
         "name": "JavSnap",
-        "version": "1.0.0",
+        "version": "1.0.1",
         "baseUrl": "https://javsnap.com",
         "referrer": "https://javsnap.com/",
         "iconUrl": "https://javsnap.com/assets/client/icon/favicon.ico",
@@ -130,6 +130,11 @@ function getUrlYears() { return ""; }
 // Identical to the app's own default UA (Net.desktopUA), so plugin-
 // prescribed hop headers never downgrade the app's fetch contract.
 var DESKTOP_UA_JAVSNAP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36";
+
+// The playlist-token endpoint refuses the desktop presentation (Cloudflare
+// hard block, UA-keyed) but serves the app's native iPhone UA
+// (Net.defaultUA) — hop 1 (the token mint) therefore presents as the app.
+var IPHONE_UA_JAVSNAP = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1";
 
 var PluginUtils = {
     cleanText: function (text) {
@@ -504,7 +509,7 @@ function parseJavSnapResolve(htmlContent, pageUrl) {
             url: origin1 + "/api/playlist-token/" + videoId,
             isEmbed: true,
             headers: {
-                "User-Agent": DESKTOP_UA_JAVSNAP,
+                "User-Agent": IPHONE_UA_JAVSNAP,
                 "Referer": url
             },
             subtitles: []

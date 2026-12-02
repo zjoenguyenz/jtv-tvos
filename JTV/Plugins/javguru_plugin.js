@@ -39,7 +39,7 @@ function getManifest() {
     return JSON.stringify({
         "id": "javguru",
         "name": "JavGuru",
-        "version": "1.0.0",
+        "version": "1.0.2",
         "baseUrl": "https://jav.guru",
         "referrer": "https://jav.guru/",
         "iconUrl": "https://jav.guru/favicon.ico",
@@ -87,6 +87,27 @@ function getFilterConfig() {
 
 var JAVGURU_BASE = "https://jav.guru";
 
+// Requested-page stash for list/search pagination (L-T39/FL-489
+// fix, following the hentaihub precedent): getUrlList/getUrlSearch
+// receive the requested page (filters.page); parseListResponse
+// does not. The apps adopt the reported pagination.currentPage as
+// their own page counter (CategoryView / TVBrowseView:
+// page = result.pagination.currentPage after every fetch), so it
+// must be the page that was actually requested -- the in-markup
+// scrape in parseListResponse misreads the current pagination
+// markup (measured 2026-11-25: pages 1/2/3 report 1/1/1), which
+// makes the apps re-fetch the same pages forever and stalls
+// lists at ~40-50 items. The engine serializes each JS call
+// per plugin, but the getUrl* -> fetch -> parse cycle is not
+// atomic (the fetch runs between engine calls); the pairing is
+// reliable because every list/search flow in the apps is
+// single-flight per surface (the views' isLoadingMore guards;
+// home requests page 1 only; the actor merge paginates per
+// plugin in lockstep), and this same stash pattern is
+// device-proven in hentaihub; 0 = no stash (the scrape remains
+// the fallback).
+var _javguruRequestedPage = 0;
+
 // WordPress pagination lives in the path (/page/<n>/), sorting in the
 // query (?orderby=...&order=DESC — the values the site's own sort
 // dropdown posts). Build the final URL for a listing base path.
@@ -108,6 +129,7 @@ function javguruListUrl(basePath, page, filters) {
 function getUrlList(slug, filtersJson) {
     var filters = JSON.parse(filtersJson || "{}");
     var page = filters.page || 1;
+    _javguruRequestedPage = parseInt(page) || 1;
     var path = slug || "";
 
     // Cast-route slugs arrive as the site path the detail parser
@@ -121,6 +143,7 @@ function getUrlList(slug, filtersJson) {
 function getUrlSearch(keyword, filtersJson) {
     var filters = JSON.parse(filtersJson || "{}");
     var page = filters.page || 1;
+    _javguruRequestedPage = parseInt(page) || 1;
     var base = JAVGURU_BASE + "/";
     if (page && page > 1) base += "page/" + page + "/";
     var url = base + "?s=" + encodeURIComponent(keyword);
@@ -306,13 +329,27 @@ function parseListResponse(html) {
     var activeMatch = html.match(/page-numbers[^>]*current[^>]*>(\d+)</i);
     if (activeMatch) currentPage = parseInt(activeMatch[1], 10);
 
+    // L-T39/FL-489: report the requested page from the stash when
+    // one exists; the markup scrape above stays as the fallback.
+    // (The return below already floors totalPages at currentPage.)
+    if (_javguruRequestedPage > 0) currentPage = _javguruRequestedPage;
+
+    // totalItems basis: pageSize, the declared page size also reported as itemsPerPage — 0 on an empty page, exact on the last page, pageSize x totalPages estimate otherwise.
+    var pageSize = 24;
+    var reportedTotalPages = Math.max(totalPages, currentPage);
+    var totalItems = (movies.length == 0)
+        ? 0
+        : (currentPage == reportedTotalPages)
+            ? (reportedTotalPages - 1) * pageSize + movies.length
+            : pageSize * reportedTotalPages;
+
     return JSON.stringify({
         items: movies,
         pagination: {
             currentPage: currentPage,
-            totalPages: Math.max(totalPages, currentPage),
-            totalItems: movies.length,
-            itemsPerPage: 24
+            totalPages: reportedTotalPages,
+            totalItems: totalItems,
+            itemsPerPage: pageSize
         }
     });
 }

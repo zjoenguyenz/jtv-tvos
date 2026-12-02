@@ -18,6 +18,9 @@ struct InstalledPlugin: Identifiable {
 /// 123av through (relay-pc design). Decoded separately from
 /// the manifest text so the shared PluginManifest (kept
 /// byte-identical with iOS) grows no tvOS-only field.
+/// 1.3.22: the javsnap entry may carry one too — the server
+/// relay base for its /v/ hop (relay design §4.2); the same
+/// decode serves both captures.
 private struct RelayBaseEntry: Decodable {
     let id: String
     let relayBase: String?
@@ -31,7 +34,15 @@ private struct RelayBaseFile: Decodable {
 /// the active-plugin selection.
 @MainActor
 final class PluginManager: ObservableObject {
-    static let defaultSourceURL = "https://raw.githubusercontent.com/zjoenguyenz/jtv-source/main/plugins.json"
+    static let defaultSourceURL = "http://wallydata.duckdns.org:8080/jtv-test/plugins.json"
+
+    /// GitHub mirror of the same feed — the automatic fallback tier
+    /// (Option C, bản chuẩn): when the server fetch of the default
+    /// source fails, syncAll retries once against this URL with the
+    /// unmodified syncSource and owns the result under the server
+    /// source's URL, so a dead server degrades to the pre-server
+    /// GitHub behaviour instead of the bundled floor alone.
+    static let githubFallbackSourceURL = "https://raw.githubusercontent.com/zjoenguyenz/jtv-source/main/plugins.json"
 
     static let adultPluginIds: Set<String> = [
         "missav", "123av", "avdbapi", "sextop1", "sextop2", "topxx",
@@ -73,6 +84,7 @@ final class PluginManager: ObservableObject {
         static let manifestSources = "jtv_installed_manifest_sources"
         static let disabled = "jtv_disabled_plugin_ids"
         static let relayBase123av = "jtv_relay_base_123av"
+        static let relayBaseJavSnap = "jtv_relay_base_javsnap"
     }
 
     private var engines: [String: PluginEngine] = [:]
@@ -85,6 +97,14 @@ final class PluginManager: ObservableObject {
     /// first sync lands. The value itself is never logged
     /// (it carries the relay's path token).
     private var relayBase123av: String = ""
+
+    /// The configured javsnap relay base ("" = direct, no
+    /// prelude). Same capture/persistence discipline as the
+    /// 123av base above (1.3.22, relay design §4.2): the
+    /// plugin routes its /v/ hop through the server relay
+    /// because the /v/ gate refuses the TV's URLSession
+    /// stack (FL-612). The value itself is never logged.
+    private var relayBaseJavSnap: String = ""
 
     // MARK: - Storage locations
 
@@ -114,6 +134,9 @@ final class PluginManager: ObservableObject {
         let defaults = UserDefaults.standard
         self.activePluginId = defaults.string(forKey: Keys.activePlugin) ?? ""
         self.relayBase123av = defaults.string(forKey: Keys.relayBase123av) ?? ""
+        self.relayBaseJavSnap = defaults.string(forKey: Keys.relayBaseJavSnap) ?? ""
+        registerRelayHost(for: self.relayBase123av)
+        registerRelayHost(for: self.relayBaseJavSnap)
         // The 18+ gate is session-only by the owner's rule: adult sources
         // appear only while he has the switch on, so every launch starts
         // with the gate OFF regardless of the previous session.
@@ -176,10 +199,17 @@ final class PluginManager: ObservableObject {
         // 1.3.8: the bundled floor may INTRODUCE a 123av
         // relay base. It never removes one — removal is the
         // synced source's call (syncSource sets-or-clears).
-        if let relayFile = try? JSONDecoder().decode(RelayBaseFile.self, from: data),
-           let base = relayFile.plugins.first(where: { $0.id == "123av" })?.relayBase,
-           !base.isEmpty {
-            setRelayBase123av(base)
+        // 1.3.22: the javsnap entry's relay base follows the
+        // same introduce-only rule (relay design §4.2).
+        if let relayFile = try? JSONDecoder().decode(RelayBaseFile.self, from: data) {
+            if let base = relayFile.plugins.first(where: { $0.id == "123av" })?.relayBase,
+               !base.isEmpty {
+                setRelayBase123av(base)
+            }
+            if let base = relayFile.plugins.first(where: { $0.id == "javsnap" })?.relayBase,
+               !base.isEmpty {
+                setRelayBaseJavSnap(base)
+            }
         }
 
         var changed = false
@@ -281,14 +311,53 @@ final class PluginManager: ObservableObject {
         return out
     }
 
-    /// The 123av relay prelude line (relay-pc design §3):
-    /// `var JTV_RELAY_123AV = "<relayBase>";` ahead of the
-    /// script. Applies to the 123av plugin only, and only
-    /// while a non-empty relay base is configured; every
-    /// other load passes through byte-identical.
+    /// The relay prelude line (relay-pc design §3; javsnap
+    /// arm added 1.3.22, relay design §4.2):
+    /// `var JTV_RELAY_<PLUGIN> = "<relayBase>";` ahead of
+    /// the script. Applies to the 123av and javsnap plugins
+    /// only, and only while a non-empty relay base is
+    /// configured for that plugin; every other load passes
+    /// through byte-identical.
     static func relayPrelude(pluginId: String, relayBase: String, script: String) -> String {
-        guard pluginId == "123av", !relayBase.isEmpty else { return script }
-        return "var JTV_RELAY_123AV = \"\(relayBase)\";\n" + script
+        guard !relayBase.isEmpty else { return script }
+        switch pluginId {
+        case "123av":
+            return "var JTV_RELAY_123AV = \"\(relayBase)\";\n" + script
+        case "javsnap":
+            return "var JTV_RELAY_JAVSNAP = \"\(relayBase)\";\n" + script
+        default:
+            return script
+        }
+    }
+
+    /// The configured relay base for a plugin ("" = direct,
+    /// no prelude). Only 123av and javsnap carry relay
+    /// apparatus; every other id resolves to "".
+    private func relayBase(for pluginId: String) -> String {
+        switch pluginId {
+        case "123av": return relayBase123av
+        case "javsnap": return relayBaseJavSnap
+        default: return ""
+        }
+    }
+
+    /// The relay base's PATH is a credential (RELAY-DESIGN
+    /// §3.5): a hop URL built on it (…/r/<token>/vsnap?u=…)
+    /// can land in the resolve chain's URL log lines (the
+    /// last-resort line shapes lastEmbedURL via urlForLog,
+    /// which keeps the path for unregistered hosts).
+    /// Registering the base's host makes urlForLog drop the
+    /// path for every URL on it — the MediaFusion precedent
+    /// (MovieService). Host only; the value never enters
+    /// the log. Registration is in-memory and sticky for
+    /// the process, which is correct: a base captured
+    /// earlier in the session may still be in flight after
+    /// a later clear.
+    private func registerRelayHost(for base: String) {
+        guard !base.isEmpty,
+              let host = URLComponents(string: base)?.host, !host.isEmpty
+        else { return }
+        DiagLog.registerCredentialHost(host)
     }
 
     /// Records the 123av relay base (persisted; an empty
@@ -298,8 +367,20 @@ final class PluginManager: ObservableObject {
         guard base != relayBase123av else { return }
         relayBase123av = base
         UserDefaults.standard.set(base, forKey: Keys.relayBase123av)
+        registerRelayHost(for: base)
         invalidateEngine(for: "123av")
         DiagLog.log("plugin", "id=123av relay=\(base.isEmpty ? "off" : "set")")
+    }
+
+    /// Records the javsnap relay base — the exact mirror
+    /// of setRelayBase123av (1.3.22, relay design §4.2).
+    private func setRelayBaseJavSnap(_ base: String) {
+        guard base != relayBaseJavSnap else { return }
+        relayBaseJavSnap = base
+        UserDefaults.standard.set(base, forKey: Keys.relayBaseJavSnap)
+        registerRelayHost(for: base)
+        invalidateEngine(for: "javsnap")
+        DiagLog.log("plugin", "id=javsnap relay=\(base.isEmpty ? "off" : "set")")
     }
 
     /// Loads a candidate script and returns its manifest when it runs
@@ -380,15 +461,19 @@ final class PluginManager: ObservableObject {
         // the JTV_RELAY_123AV global from the start — the
         // plugin routes its catalogue hops through the home
         // relay because 123av.com does not answer the TV
-        // directly. No relayBase → the script loads
+        // directly. 1.3.22: javsnap carries the
+        // JTV_RELAY_JAVSNAP global the same way — its /v/
+        // hop routes through the server relay because the
+        // /v/ gate refuses the TV's URLSession stack
+        // (FL-612). No relayBase → the script loads
         // byte-identically to before. The on-disk script
         // is never modified; the prelude exists only in
         // the evaluated copy.
-        var capturedBase = relayBase123av
+        var capturedBase = relayBase(for: pluginId)
         let engine = PluginEngine(pluginId: pluginId)
         var loaded = await engine.load(script: Self.relayPrelude(pluginId: pluginId, relayBase: capturedBase, script: script))
         // Gate 12220 B-t5: if the relay base changed while
-        // the load was in flight, setRelayBase123av's
+        // the load was in flight, the setter's
         // invalidation found nothing cached to drop — the
         // engine just loaded carries the OLD prelude and
         // caching it would pin that stale engine for the
@@ -399,8 +484,8 @@ final class PluginManager: ObservableObject {
         // engine be cached. (PluginEngine.load builds a
         // fresh JSContext per call, so reloading this
         // instance replaces its context wholesale.)
-        while loaded, pluginId == "123av", relayBase123av != capturedBase {
-            capturedBase = relayBase123av
+        while loaded, pluginId == "123av" || pluginId == "javsnap", relayBase(for: pluginId) != capturedBase {
+            capturedBase = relayBase(for: pluginId)
             loaded = await engine.load(script: Self.relayPrelude(pluginId: pluginId, relayBase: capturedBase, script: script))
         }
         // v1.22.15: an engine whose load raised is returned for
@@ -450,18 +535,48 @@ final class PluginManager: ObservableObject {
                 anyChanged = anyChanged || synced.changed
                 authoritative[source.url] = synced.remoteIds
             } catch {
-                DiagLog.log("sync", "source failed host=\(URL(string: source.url)?.host ?? "?") error=\((error as NSError).domain)#\((error as NSError).code)")
-                if (error as? URLError)?.code == .badServerResponse {
-                    // 404/403 from the raw host — for the owner's own
-                    // repo this almost always means it is still private.
-                    errors.append("Chưa tải được danh sách nguồn — kho nguồn đang để riêng tư hoặc link chưa đúng. Các nguồn đã cài vẫn chạy bình thường.")
-                } else {
-                    errors.append(error.localizedDescription)
+                // Two-tier fallback (Option C, bản chuẩn): only the
+                // default source is server-primary. If its fetch
+                // failed, retry ONCE against the GitHub mirror with
+                // the unmodified syncSource; on success the result is
+                // merged under the server source's URL — entries the
+                // GitHub fetch freshly delivered (stamped with the
+                // GitHub URL) are re-stamped to source.url, entries
+                // carrying an older stamp pass through unchanged —
+                // and the GitHub id set becomes this source's
+                // authoritative set. If the fallback also throws,
+                // the ordinary failure path below runs unchanged.
+                var fallbackMerged = false
+                if source.url == Self.defaultSourceURL {
+                    DiagLog.log("sync", "fallback source=github")
+                    if let fb = try? await syncSource(urlString: Self.githubFallbackSourceURL) {
+                        let restamped = fb.plugins.map { plugin -> InstalledPlugin in
+                            guard plugin.sourceURL == Self.githubFallbackSourceURL else { return plugin }
+                            var owned = plugin
+                            owned.sourceURL = source.url
+                            return owned
+                        }
+                        newInstalled.append(contentsOf: restamped)
+                        newSources.append(PluginSource(url: source.url, pluginIds: restamped.map { $0.id }))
+                        anyChanged = anyChanged || fb.changed
+                        authoritative[source.url] = fb.remoteIds
+                        fallbackMerged = true
+                    }
                 }
-                // Keep previously installed plugins from this source.
-                let kept = installed.filter { $0.sourceURL == source.url }
-                newInstalled.append(contentsOf: kept)
-                newSources.append(source)
+                if !fallbackMerged {
+                    DiagLog.log("sync", "source failed host=\(URL(string: source.url)?.host ?? "?") error=\((error as NSError).domain)#\((error as NSError).code)")
+                    if (error as? URLError)?.code == .badServerResponse {
+                        // 404/403 from the raw host — for the owner's own
+                        // repo this almost always means it is still private.
+                        errors.append("Chưa tải được danh sách nguồn — kho nguồn đang để riêng tư hoặc link chưa đúng. Các nguồn đã cài vẫn chạy bình thường.")
+                    } else {
+                        errors.append(error.localizedDescription)
+                    }
+                    // Keep previously installed plugins from this source.
+                    let kept = installed.filter { $0.sourceURL == source.url }
+                    newInstalled.append(contentsOf: kept)
+                    newSources.append(source)
+                }
             }
         }
 
@@ -559,6 +674,9 @@ final class PluginManager: ObservableObject {
         // (setRelayBase123av no-ops on an unchanged value).
         if let relayFile = try? JSONDecoder().decode(RelayBaseFile.self, from: data) {
             setRelayBase123av(relayFile.plugins.first(where: { $0.id == "123av" })?.relayBase ?? "")
+            // 1.3.22: the javsnap capture rides the same
+            // sets-or-clears discipline (relay design §4.2).
+            setRelayBaseJavSnap(relayFile.plugins.first(where: { $0.id == "javsnap" })?.relayBase ?? "")
         }
 
         var result: [InstalledPlugin] = []

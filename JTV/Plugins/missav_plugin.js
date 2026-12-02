@@ -6,7 +6,7 @@ function getManifest() {
     return JSON.stringify({
         "id": "missav",
         "name": "MissAV",
-        "version": "1.1.7",
+        "version": "1.2.0",
         "baseUrl": "https://missav.media",
         "referrer": "https://missav123.com/",
         "iconUrl": "https://missav.media/favicon.ico",
@@ -105,20 +105,42 @@ function getFilterConfig() {
 
 // Catalogue mirrors (v1.1.5): missav.media / missav.live / missav123.com are
 // interchangeable front-ends on ONE backend — identical catalogues and
-// identical stream UUIDs on title pages (RESEARCH-MISSAV §1–§2). The plugin
-// contract has no fetch-failure callback: the app fetches the URL we return
-// and never reports the outcome back. Rotation is therefore attempt-based —
-// every URL we hand out takes the NEXT mirror in the list, so a dead mirror
-// costs at most one failed load (the app's retry, or the next navigation,
-// lands on another mirror) instead of every browse dying with the first
-// domain. Playback is unaffected by which mirror served a page: the stream
-// URL is always rebuilt on surrit.com from the extracted UUID.
+// identical stream UUIDs on title pages (RESEARCH-MISSAV §1–§2); playback is
+// unaffected by which mirror served a page, as the stream URL is always
+// rebuilt on surrit.com from the extracted UUID.
+// ROTATION DISABLED in 1.1.8 (fault L-T38/FL-488, convicted 2026-11-25):
+// pages served by the missav.live / missav123.com mirrors embed their
+// posters at fourhoi.com, and fourhoi.com rejects the apps' image Referer
+// with 403 — every mirror-served film lost ALL its images on iOS and tvOS
+// (media-served pages use fourhoi.mrstcdn.store, which accepts it). The
+// rotation may only return after the app-side image-referer fix ships;
+// until then the list stays missav.media only, restoring the proven 1.1.4
+// behaviour.
 var MISSAV_CATALOG_MIRRORS = [
-    "https://missav.media",
-    "https://missav.live",
-    "https://missav123.com"
+    "https://missav.media"
 ];
 var _missavMirrorCursor = 0;
+
+// Requested-page stash for list/search pagination (L-T39/FL-489
+// fix, following the hentaihub precedent): getUrlList/getUrlSearch
+// receive the requested page (filters.page); parseListResponse
+// does not. The apps adopt the reported pagination.currentPage as
+// their own page counter (CategoryView / TVBrowseView:
+// page = result.pagination.currentPage after every fetch), so it
+// must be the page that was actually requested -- the in-markup
+// scrape in parseListResponse misreads the current pagination
+// markup (measured 2026-11-25: pages 1/2/3 report 2/1/1), which
+// makes the apps re-fetch the same pages forever and stalls
+// lists at ~40-50 items. The engine serializes each JS call
+// per plugin, but the getUrl* -> fetch -> parse cycle is not
+// atomic (the fetch runs between engine calls); the pairing is
+// reliable because every list/search flow in the apps is
+// single-flight per surface (the views' isLoadingMore guards;
+// home requests page 1 only; the actor merge paginates per
+// plugin in lockstep), and this same stash pattern is
+// device-proven in hentaihub; 0 = no stash (the scrape remains
+// the fallback).
+var _missavRequestedPage = 0;
 function missavCatalogBase() {
     var base = MISSAV_CATALOG_MIRRORS[_missavMirrorCursor % MISSAV_CATALOG_MIRRORS.length];
     _missavMirrorCursor++;
@@ -128,6 +150,7 @@ function missavCatalogBase() {
 function getUrlList(slug, filtersJson) {
     var filters = JSON.parse(filtersJson || "{}");
     var page = filters.page || 1;
+    _missavRequestedPage = parseInt(page) || 1;
     var baseUrl = missavCatalogBase();
 
     // If slug is empty (default), use 'vi/new'
@@ -155,6 +178,7 @@ function getUrlList(slug, filtersJson) {
 function getUrlSearch(keyword, filtersJson) {
     var filters = JSON.parse(filtersJson || "{}");
     var page = filters.page || 1;
+    _missavRequestedPage = parseInt(page) || 1;
     return missavCatalogBase() + "/vi/search/" + encodeURIComponent(keyword) + "?page=" + page;
 }
 
@@ -698,13 +722,21 @@ function parseListResponse(html) {
         }
     }
 
+    // L-T39/FL-489: report the requested page from the stash when
+    // one exists (the scrape above stays as the fallback), and
+    // never report totalPages below the reported currentPage.
+    if (_missavRequestedPage > 0) {
+        currentPage = _missavRequestedPage;
+        if (totalPages < currentPage) totalPages = currentPage;
+    }
+
     return JSON.stringify({
         items: movies,
         pagination: {
             currentPage: currentPage,
             totalPages: totalPages || 1,
-            totalItems: movies.length,
-            itemsPerPage: 20
+            totalItems: movies.length * (totalPages || 1),
+            itemsPerPage: movies.length
         }
     });
 }
