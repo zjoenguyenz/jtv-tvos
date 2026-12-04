@@ -507,16 +507,19 @@ final class ImageCacheManager: @unchecked Sendable {
                 // promote to memory. The disk file lives under
                 // the bucketless base key — original bytes, one
                 // download serving every bucket.
+                let started = DispatchTime.now()  // claude/opt: PerfStats
                 let disk = self.diskURL(for: baseKey)
                 if let data = try? Data(contentsOf: disk), let image = Self.decodeImage(data: data, bucket: rung) {
                     let cappedImage = self.capped(image)
                     self.cache.setObject(cappedImage, forKey: k as NSString, cost: self.decodedCost(cappedImage))
+                    PerfStats.imageLoaded(since: started, fromDisk: true)
                     return cappedImage
                 }
                 guard let data = await self.sharedBytes(baseKey: baseKey, url: url, headers: headers, disk: disk),
                       let image = Self.decodeImage(data: data, bucket: rung) else { return nil }
                 let cappedImage = self.capped(image)
                 self.cache.setObject(cappedImage, forKey: k as NSString, cost: self.decodedCost(cappedImage))
+                PerfStats.imageLoaded(since: started, fromDisk: false)
                 return cappedImage
             }
             inFlight[k] = created
