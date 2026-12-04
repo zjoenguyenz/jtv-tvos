@@ -978,7 +978,7 @@ enum TVFocusProbe {
         guard let window = activeKeyWindow() else {
             return Reading(state: .nowhere, description: "nil")
         }
-        return classify(UIFocusSystem(for: window)?.focusedItem)
+        return classify(UIFocusSystem.focusSystem(for: window)?.focusedItem)
     }
 
     /// 1.3.20: the classification on its own, so the focus

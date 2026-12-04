@@ -213,7 +213,7 @@ final class TVHomeStore {
         // source and may still be WRITTEN — §4.2.2 — they
         // are just never served from here.)
         if !force, let snapshot = snapshots[pid],
-           snapshot.items.values.reduce(0) { $0 + $1.count } > 0,
+           snapshot.items.values.reduce(0, { $0 + $1.count }) > 0,
            Date().timeIntervalSince(snapshot.loadedAt) < Self.freshnessWindow {
             sections = snapshot.sections
             items = snapshot.items

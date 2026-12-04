@@ -168,6 +168,9 @@ final class TVNavPath {
 /// only after the first body evaluation and lost the
 /// closure-reached vs body-entry split (review gate Round 1,
 /// Lens B MAJOR), so the log call rides this factory instead.
+// claude/opt: TVDetailView.init is main-actor; every caller is a
+// SwiftUI destination closure (main actor), so the factory is too.
+@MainActor
 private func tvMovieDestination(_ r: MovieRoute) -> TVDetailView {
     DiagLog.log("detail", "destination plugin=\(r.pluginId) movie=\(r.movie.id)")
     return TVDetailView(pluginId: r.pluginId, movie: r.movie, autoResume: r.autoResume)

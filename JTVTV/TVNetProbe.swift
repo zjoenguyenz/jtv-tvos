@@ -989,7 +989,7 @@ enum TVNetProbe {
             current = next
             hops += 1
         }
-        guard let finalAnswer else { return chainFail(step: 4, reason: "hop-fetch") }
+        guard finalAnswer != nil else { return chainFail(step: 4, reason: "hop-fetch") }
         let streamStart = Date()
         let firstByte: GetOutcome
         if let host = current.host {
