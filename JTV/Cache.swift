@@ -1015,6 +1015,16 @@ struct CachedAsyncImage: View {
     @State private var image: UIImage?
     @State private var failed = false
 
+    /// claude/opt: what paints NOW — the loaded bitmap, else a warm
+    /// memory-cache hit read synchronously during the render, so a
+    /// plugin icon that scrolls or re-renders back into view paints
+    /// in its first frame instead of one frame of spinner while
+    /// .task hops in (same fix as iOS opt-5). Same cache entry the
+    /// task reads.
+    private var shown: UIImage? {
+        image ?? ImageCacheManager.shared.cachedImage(for: urlString, headers: headers)
+    }
+
     /// v1.22.15 (F-1): the task identity MUST match
     /// ImageCacheManager.key(for:headers:) — the URL alone
     /// when headers is empty, else the URL + "|" + the
@@ -1030,7 +1040,7 @@ struct CachedAsyncImage: View {
 
     var body: some View {
         ZStack {
-            if let image {
+            if let image = shown {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: contentMode)
