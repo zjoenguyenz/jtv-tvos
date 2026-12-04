@@ -264,7 +264,7 @@ struct TVAVPlayerHost: UIViewControllerRepresentable {
             }
             let center = NotificationCenter.default
             notificationTokens.append(center.addObserver(
-                forName: .AVPlayerItemDidPlayToEndTime, object: item, queue: .main
+                forName: AVPlayerItem.didPlayToEndTimeNotification, object: item, queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self, !self.ended else { return }
@@ -273,7 +273,7 @@ struct TVAVPlayerHost: UIViewControllerRepresentable {
                 }
             })
             notificationTokens.append(center.addObserver(
-                forName: .AVPlayerItemFailedToPlayToEndTime, object: item, queue: .main
+                forName: AVPlayerItem.failedToPlayToEndTimeNotification, object: item, queue: .main
             ) { [weak self] note in
                 // Only the Sendable label crosses the hop
                 // (Swift 6) — JoeTV's proven shape at this
@@ -286,7 +286,7 @@ struct TVAVPlayerHost: UIViewControllerRepresentable {
                 }
             })
             notificationTokens.append(center.addObserver(
-                forName: .AVPlayerItemPlaybackStalled, object: item, queue: .main
+                forName: AVPlayerItem.playbackStalledNotification, object: item, queue: .main
             ) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     // A stall is evidence, not a verdict: the
